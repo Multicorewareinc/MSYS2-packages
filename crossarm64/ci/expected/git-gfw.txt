@@ -1,0 +1,10 @@
+# git test suite (run-git-tests-gfw.ps1, the GfW CI settings) on the Git for
+# Windows ARM64 release with our MSYS side.  These fail on the unmodified
+# official release on the same machine too (2.55.0.windows.5, 20-23 Nov and
+# 30 Nov 2026), so they are not ours to fix here.
+t0060-path-utils
+t0213-trace2-ancestry
+# hangs at test 54 (git citool, a GUI); stopped by the per-script timeout
+t1517-outside-repo
+t7816-grep-binary-pattern
+t9850-shell
