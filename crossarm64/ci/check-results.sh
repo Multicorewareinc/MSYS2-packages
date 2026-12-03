@@ -34,7 +34,7 @@ if [[ ! -f $list ]]; then
   exit 0
 fi
 
-known=$(sed -e 's/#.*//' -e 's/[[:space:]]*$//' "$list" | grep -v '^$' | LC_ALL=C sort -u)
+known=$(sed -e 's/#.*//' -e 's/[[:space:]]*$//' "$list" | { grep -v '^$' || true; } | LC_ALL=C sort -u)
 new=$(LC_ALL=C comm -23 <(echo "$failed") <(echo "$known") | grep -v '^$' || true)
 fixed=$(LC_ALL=C comm -12 <(echo "$passed") <(echo "$known") | grep -v '^$' || true)
 

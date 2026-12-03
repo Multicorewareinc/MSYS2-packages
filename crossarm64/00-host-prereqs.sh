@@ -21,6 +21,14 @@ pkgs=(
   mingw-w64-cross-mingwarm64-binutils
   mingw-w64-cross-mingwarm64-zlib        # msys2-runtime-aarch64 (stage 1)
   busybox                                # 40-winsup-test.sh (LTP tests)
+  # Git for Windows Tiers 1-5 (ci/build-userland.sh tiers)
+  scons                                  # serf
+  swig                                   # subversion (Perl bindings)
+  meson python-setuptools libxslt xmlto asciidoc po4a doxygen ed
+  publicsuffix-list                      # libpsl
+  bash-completion
+  # reference files for the native tier tests (test/gfw-native/fixtures.sh)
+  file lz4 zstd bzip2
 )
 pacman -S --needed --noconfirm "${pkgs[@]}"
 

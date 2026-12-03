@@ -1,0 +1,4 @@
+# Native Tier 1-5 checks (crossarm64/test/gfw-native/run-tier-tests.sh) that
+# are known to fail.  Every check passed on 30 Nov 2026 once two wrong
+# expectations in test-t5.sh were fixed (lessecho quoting, the pcre2 count),
+# so the list is empty: any failure is new.

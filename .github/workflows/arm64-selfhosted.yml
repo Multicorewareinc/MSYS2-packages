@@ -2,16 +2,19 @@ name: arm64-selfhosted
 
 # The whole aarch64-pc-cygwin chain on a self-hosted Windows-ARM64 machine:
 # toolchain and runtime, winsup testsuite, bash chain and bash tests, ssh
-# chain and OpenSSH tests, MinGit and git's test suite.  Builds run in the
-# runner's own x86_64 MSYS2 (emulated), tests run natively in the ARM64 root.
-# Set up with crossarm64/ci/setup-runner.ps1.
+# chain and OpenSSH tests, MinGit and git's test suite; then the rest of Git
+# for Windows' MSYS side (Tiers 1-5: GnuPG, Perl, Subversion, ...), its native
+# tests, and the full GfW ARM64 release with our MSYS side against the
+# unmodified release (smoke test and git's test suite with GfW's CI settings).
+# Builds run in the runner's own x86_64 MSYS2 (emulated), tests run natively
+# in the ARM64 root.  Set up with crossarm64/ci/setup-runner.ps1.
 #
 # Never runs for pull requests: the runner is a real machine and this
 # repository is public.
 
 on:
   push:
-    branches: [aarch64-arm64-selfhosted-ci]
+    branches: [aarch64-arm64-selfhosted-ci, aarch64-gfw-ci]
   workflow_dispatch:
     inputs:
       rebuild_toolchain:
@@ -22,6 +25,18 @@ on:
         description: git test scripts to run, comma-separated (empty = all)
         type: string
         default: ''
+      gfw_git_tests:
+        description: git test scripts to run on the GfW trees, comma-separated (empty = all)
+        type: string
+        default: ''
+      gfw_release:
+        description: Git for Windows release tag
+        type: string
+        default: v2.55.0.windows.5
+      gfw_tarball:
+        description: its ARM64 release asset (must match the Git build in C:\ci-state\gitbuild)
+        type: string
+        default: Git-2.55.0.5-arm64.tar.bz2
 
 concurrency:
   group: arm64-selfhosted
@@ -35,6 +50,8 @@ env:
   CHERE_INVOKING: '1'
   CI_STATE: /c/ci-state
   STATE_WIN: C:\ci-state
+  GFW_RELEASE: ${{ inputs.gfw_release || 'v2.55.0.windows.5' }}
+  GFW_TARBALL: ${{ inputs.gfw_tarball || 'Git-2.55.0.5-arm64.tar.bz2' }}
 
 defaults:
   run:
@@ -182,3 +199,150 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with: { name: git-results, path: "${{ env.STATE_WIN }}\\run\\results\\git\\summary.txt\n${{ env.STATE_WIN }}\\run\\results\\git\\logs" }
+
+  # ---- Git for Windows: Tiers 1-5 on top of MinGit, then the full GfW tree
+
+  tiers:
+    name: 9 Tiers 1-5 (GfW userland)
+    needs: [mingit, git-tests]
+    if: ${{ !cancelled() && needs.mingit.result == 'success' }}
+    runs-on: [self-hosted, msys2-arm64]
+    timeout-minutes: 720
+    steps:
+      - uses: actions/checkout@v4
+        with: { clean: false }
+      - name: Host packages
+        run: bash crossarm64/00-host-prereqs.sh
+      - name: Build GnuPG, Perl and its modules, Subversion, ...
+        run: bash crossarm64/ci/build-userland.sh tiers
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with: { name: tiers, path: "${{ env.STATE_WIN }}\\run\\userland\n${{ env.STATE_WIN }}\\run\\logs" }
+
+  gfw-trees:
+    name: 10 GfW trees (official + ours)
+    needs: tiers
+    runs-on: [self-hosted, msys2-arm64]
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with: { clean: false }
+      - name: Download the release
+        run: |
+          mkdir -p "$CI_STATE/dl"
+          f="$CI_STATE/dl/$GFW_TARBALL"
+          [[ -s $f ]] || curl -fL --retry 3 -o "$f" \
+            "https://github.com/git-for-windows/git/releases/download/$GFW_RELEASE/$GFW_TARBALL"
+          ls -la "$f"
+      - name: Assemble (fails on an unresolved msys-/cyg import)
+        run: TARBALL="$CI_STATE/dl/$GFW_TARBALL" PKGDEST="$CI_STATE/run" bash crossarm64/test/gfw-native/setup.sh
+      - name: Smoke test, both trees
+        shell: powershell
+        run: |
+          foreach ($t in 'official','native') {
+            & .\crossarm64\test\gfw-native\run-smoke.ps1 -Tree "C:\gfw-native\$t" -Out "$env:STATE_WIN\run\smoke-$t"
+          }
+      - name: Ours vs official
+        run: bash crossarm64/ci/compare-trees.sh "$CI_STATE/run/smoke-native.summary" "$CI_STATE/run/smoke-official.summary"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: gfw-trees
+          path: "C:\\gfw-native\\scan-*.txt\nC:\\gfw-native\\deps-missing.txt\n${{ env.STATE_WIN }}\\run\\smoke-*"
+          if-no-files-found: ignore
+
+  tier-tests:
+    name: 11 Tier 1-5 tests
+    needs: gfw-trees
+    runs-on: [self-hosted, msys2-arm64]
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+        with: { clean: false }
+      - name: Fixtures (x86_64 references; git + git-svn for send-email and svn)
+        run: |
+          GITTREE='C:\gfw-native\official' GITSRC="$CI_STATE/gitbuild" \
+            bash crossarm64/test/gfw-native/fixtures.sh "$CI_STATE/run/gfw-tests"
+      - name: Tests in the ARM64 root
+        shell: powershell
+        run: |
+          $repo = (& "$env:STATE_WIN\run\root\usr\bin\cygpath.exe" -u "$PWD")
+          & .\crossarm64\ci\run-in-root.ps1 -Root "$env:STATE_WIN\run\root" `
+              -Command "export GFW_TESTS=/c/ci-state/run/gfw-tests; rm -rf /ci/results/tiers; bash $repo/crossarm64/test/gfw-native/run-tier-tests.sh /ci/results/tiers"
+      - name: Check
+        run: |
+          rm -rf "$CI_STATE/run/results/tiers"; cp -a "$CI_STATE/run/root/ci/results/tiers" "$CI_STATE/run/results/tiers"
+          bash crossarm64/ci/check-results.sh tiers "$CI_STATE/run/results/tiers/summary.txt"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with: { name: tier-results, path: '${{ env.STATE_WIN }}\run\results\tiers' }
+
+  gfw-git-tests:
+    name: 12 git tests on GfW (${{ matrix.tree }})
+    needs: [gfw-trees, tier-tests]
+    if: ${{ !cancelled() && needs.gfw-trees.result == 'success' }}
+    runs-on: [self-hosted, msys2-arm64]
+    timeout-minutes: 360          # GfW CI's default job limit
+    strategy:
+      fail-fast: false
+      max-parallel: 1             # one machine: the trees take turns
+      matrix:
+        tree: [official, native]
+    steps:
+      - uses: actions/checkout@v4
+        with: { clean: false }
+      # GfW's own CI settings ("win test" in git-for-windows/git main.yml);
+      # see crossarm64/test/README-git-tests-gfw.md
+      - name: git test suite
+        shell: powershell
+        run: |
+          & .\crossarm64\test\run-git-tests-gfw.ps1 -Tree "C:\gfw-native\${{ matrix.tree }}" `
+              -GitBuild "$env:STATE_WIN\gitbuild" -Out "$env:STATE_WIN\run\gt-${{ matrix.tree }}" `
+              -Jobs 10 -Tests '${{ inputs.gfw_git_tests }}'
+      - name: Known failures
+        run: bash crossarm64/ci/check-results.sh git-gfw "$CI_STATE/run/gt-${{ matrix.tree }}/summary.txt"
+      - name: Print test failures
+        if: failure()
+        run: |
+          for f in "$CI_STATE/run/gt-${{ matrix.tree }}"/failed/*.out; do
+            [[ -f $f ]] || continue
+            echo "::group::$(basename "$f")"; tail -200 "$f"; echo "::endgroup::"
+          done
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: gfw-git-tests-${{ matrix.tree }}
+          path: "${{ env.STATE_WIN }}\\run\\gt-${{ matrix.tree }}\\summary.txt\n${{ env.STATE_WIN }}\\run\\gt-${{ matrix.tree }}\\prove.txt\n${{ env.STATE_WIN }}\\run\\gt-${{ matrix.tree }}\\failed"
+          if-no-files-found: ignore
+
+  gfw-compare:
+    name: 13 GfW git tests, ours vs official
+    needs: gfw-git-tests
+    if: ${{ !cancelled() }}
+    runs-on: [self-hosted, msys2-arm64]
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+        with: { clean: false }
+      - name: Compare
+        id: cmp
+        continue-on-error: true
+        run: |
+          bash crossarm64/ci/compare-trees.sh "$CI_STATE/run/gt-native/summary.txt" \
+              "$CI_STATE/run/gt-official/summary.txt" "$CI_STATE/run/worse.txt"
+      # Some scripts only fail under the full parallel load (t0051, t0610 and
+      # t7610 on 30 Nov, on either tree); rerun those alone on both trees.
+      - name: Rerun what is worse, 3 jobs
+        if: steps.cmp.outcome == 'failure'
+        shell: powershell
+        run: |
+          $t = (Get-Content "$env:STATE_WIN\run\worse.txt" | Where-Object { $_ } | ForEach-Object { "$_.sh" }) -join ','
+          foreach ($tree in 'official','native') {
+            & .\crossarm64\test\run-git-tests-gfw.ps1 -Tree "C:\gfw-native\$tree" -GitBuild "$env:STATE_WIN\gitbuild" `
+                -Out "$env:STATE_WIN\run\gt-rerun-$tree" -Jobs 3 -Tests $t
+          }
+      - name: Compare the rerun
+        if: steps.cmp.outcome == 'failure'
+        run: |
+          bash crossarm64/ci/compare-trees.sh "$CI_STATE/run/gt-rerun-native/summary.txt" \
+              "$CI_STATE/run/gt-rerun-official/summary.txt"
