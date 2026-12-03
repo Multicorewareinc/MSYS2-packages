@@ -16,27 +16,44 @@ case ${1:?bash, ssh, mingit or tiers} in
 bash)
   group "Start from the toolchain's sysroot"
   restore_sysroot
-  rm -rf "$RUN"/{userland,logs,root,openssh-build,mingit}
+  if new_run; then
+    rm -rf "$RUN"/{userland,logs,root,openssh-build,mingit,any,gfw-tests,results,gt-*,smoke-*}
+  else
+    echo "re-run of run ${GITHUB_RUN_ID:-local}: keeping the packages built so far"
+  fi
+  mark_run
   endgroup
   build_userland "$PR_CONF" libiconv gettext ncurses readline bash gmp coreutils
   build_userland "$HARNESS_CONF" mpfr gawk sed grep diffutils findutils hexdump
   ;;
 ssh)
+  group "Start from the bash stage"; restore_stage bash; endgroup
+  # a resumed run may have its openssh package but not its build tree, which
+  # the regress helpers need
+  if ! ls -d "$REPO"/openssh/src/openssh-*/ >/dev/null 2>&1 && [[ ! -d $RUN/openssh-build ]]; then
+    rm -f "$RUN"/userland/openssh-[0-9]*-aarch64.pkg.tar.zst
+  fi
   build_userland "$PR_CONF" zlib openssl libxcrypt libcbor libfido2 libedit db sqlite heimdal openssh
   group "OpenSSH regress helpers"
-  B=$(ls -d "$REPO"/openssh/src/openssh-*/ | head -1)
+  B=$(ls -d "$REPO"/openssh/src/openssh-*/ 2>/dev/null | head -1)
+  if [[ -z $B ]]; then
+    echo "openssh came from an earlier attempt: reusing $RUN/openssh-build"
+  else
   make -C "$B" regress-binaries regress-unit-binaries > "$RUN/logs/openssh-regress.log" 2>&1 ||
     { tail -30 "$RUN/logs/openssh-regress.log"; exit 1; }
   # the sk-dummy provider reads data from msys-2.0.dll without dllimport,
   # which does not work on ARM64 yet (crossarm64/README.md); disable those tests
   mv -f "$B/regress/misc/sk-dummy/sk-dummy.so" "$B/regress/misc/sk-dummy/sk-dummy.so.disabled" 2>/dev/null || true
   rm -rf "$RUN/openssh-build"; cp -a "$B" "$RUN/openssh-build"
+  fi
   endgroup
   ;;
 mingit)
+  group "Start from the ssh stage"; restore_stage ssh; endgroup
   build_userland "$HARNESS_CONF" dash util-linux rebase
   ;;
 tiers)
+  group "Start from the mingit stage"; restore_stage mingit; endgroup
   # What Git for Windows ships on top of MinGit (Tiers 1-5), in the order the
   # 30 Nov 2026 rebuild used (from the PE imports), minus the three chains above.
   # Host .pc files and -devel packages the sysroot also provides leak into
@@ -73,6 +90,10 @@ tiers)
   ;;
 *) echo "unknown chain $1"; exit 2 ;;
 esac
+
+group "Save the sysroot of stage '$1'"
+save_stage "$1"
+endgroup
 
 group "Assemble the ARM64 root"
 powershell -NoProfile -File "$(cygpath -w "$REPO/crossarm64/ci/stop-root-processes.ps1")" -Root "$(cygpath -w "$ROOT")"

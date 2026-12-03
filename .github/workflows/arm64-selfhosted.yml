@@ -17,6 +17,15 @@ on:
     branches: [aarch64-arm64-selfhosted-ci, aarch64-gfw-ci]
   workflow_dispatch:
     inputs:
+      start_at:
+        description: >-
+          Stage to start from. Earlier stages are skipped and their saved state
+          (stages, run/userland and run/root in C:/ci-state) is used. To continue
+          a failed run instead, use Re-run failed jobs, which resumes at the
+          package that failed.
+        type: choice
+        options: [toolchain, bash, ssh, mingit, tiers, gfw-trees, gfw-tests]
+        default: toolchain
       rebuild_toolchain:
         description: Rebuild the toolchain even if its recipes did not change
         type: boolean
@@ -58,12 +67,31 @@ defaults:
     shell: C:\ci-msys64\usr\bin\bash.exe --login -eo pipefail {0}
 
 jobs:
+  plan:
+    name: 0 plan
+    runs-on: [self-hosted, msys2-arm64]
+    outputs:
+      start: ${{ steps.p.outputs.start }}
+    steps:
+      - id: p
+        run: |
+          case "${{ inputs.start_at || 'toolchain' }}" in
+            toolchain) n=1 ;; bash) n=3 ;; ssh) n=5 ;; mingit) n=7 ;;
+            tiers) n=9 ;; gfw-trees) n=10 ;; gfw-tests) n=11 ;; *) echo "unknown start_at"; exit 1 ;;
+          esac
+          echo "start=$n" >> "$GITHUB_OUTPUT"
+          echo "starting at stage $n; free space: $(df -BG --output=avail /c | tail -1)"
+
   toolchain:
     name: 1 toolchain + runtime
+    needs: [plan]
+    if: ${{ !cancelled() && fromJSON(needs.plan.outputs.start) <= 1 }}
     runs-on: [self-hosted, msys2-arm64]
     timeout-minutes: 720
     steps:
       - uses: actions/checkout@v4
+      - name: Free space (at least 35 GB)
+        run: bash crossarm64/ci/disk-guard.sh "${{ github.job }}"
       - name: Host packages
         run: bash crossarm64/00-host-prereqs.sh
       - name: Toolchain and runtime
@@ -73,18 +101,21 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:
-          name: toolchain-logs
-          path: ${{ env.STATE_WIN }}\toolchain-pkgs\logs
+          name: toolchain
+          path: "${{ env.STATE_WIN }}\\toolchain-pkgs\\*.pkg.tar.zst\n${{ env.STATE_WIN }}\\toolchain-pkgs\\logs"
           if-no-files-found: ignore
 
   winsup:
     name: 2 winsup testsuite
-    needs: toolchain
+    needs: [plan, toolchain]
+    if: ${{ !cancelled() && fromJSON(needs.plan.outputs.start) <= 2 && (needs.toolchain.result == 'success' || (needs.toolchain.result == 'skipped' && fromJSON(needs.plan.outputs.start) > 1)) }}
     runs-on: [self-hosted, msys2-arm64]
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
         with: { clean: false }
+      - name: Free space (at least 35 GB)
+        run: bash crossarm64/ci/disk-guard.sh "${{ github.job }}"
       - name: winsup testsuite
         run: bash crossarm64/ci/winsup.sh
       - name: Check
@@ -95,13 +126,15 @@ jobs:
 
   bash:
     name: 3 bash chain
-    needs: [toolchain, winsup]
-    if: ${{ !cancelled() && needs.toolchain.result == 'success' }}
+    needs: [plan, toolchain, winsup]
+    if: ${{ !cancelled() && fromJSON(needs.plan.outputs.start) <= 3 && (needs.toolchain.result == 'success' || (needs.toolchain.result == 'skipped' && fromJSON(needs.plan.outputs.start) > 1)) }}
     runs-on: [self-hosted, msys2-arm64]
     timeout-minutes: 360
     steps:
       - uses: actions/checkout@v4
         with: { clean: false }
+      - name: Free space (at least 35 GB)
+        run: bash crossarm64/ci/disk-guard.sh "${{ github.job }}"
       - name: Build
         run: bash crossarm64/ci/build-userland.sh bash
       - uses: actions/upload-artifact@v4
@@ -110,12 +143,15 @@ jobs:
 
   bash-tests:
     name: 4 bash tests
-    needs: bash
+    needs: [plan, bash]
+    if: ${{ !cancelled() && fromJSON(needs.plan.outputs.start) <= 4 && (needs.bash.result == 'success' || (needs.bash.result == 'skipped' && fromJSON(needs.plan.outputs.start) > 3)) }}
     runs-on: [self-hosted, msys2-arm64]
     timeout-minutes: 240
     steps:
       - uses: actions/checkout@v4
         with: { clean: false }
+      - name: Free space (at least 35 GB)
+        run: bash crossarm64/ci/disk-guard.sh "${{ github.job }}"
       - name: bash testsuite
         shell: powershell
         run: |
@@ -131,13 +167,15 @@ jobs:
 
   ssh:
     name: 5 ssh chain
-    needs: [bash, bash-tests]
-    if: ${{ !cancelled() && needs.bash.result == 'success' }}
+    needs: [plan, bash, bash-tests]
+    if: ${{ !cancelled() && fromJSON(needs.plan.outputs.start) <= 5 && (needs.bash.result == 'success' || (needs.bash.result == 'skipped' && fromJSON(needs.plan.outputs.start) > 3)) }}
     runs-on: [self-hosted, msys2-arm64]
     timeout-minutes: 360
     steps:
       - uses: actions/checkout@v4
         with: { clean: false }
+      - name: Free space (at least 35 GB)
+        run: bash crossarm64/ci/disk-guard.sh "${{ github.job }}"
       - name: Build
         run: bash crossarm64/ci/build-userland.sh ssh
       - uses: actions/upload-artifact@v4
@@ -146,12 +184,15 @@ jobs:
 
   ssh-tests:
     name: 6 OpenSSH tests
-    needs: ssh
+    needs: [plan, ssh]
+    if: ${{ !cancelled() && fromJSON(needs.plan.outputs.start) <= 6 && (needs.ssh.result == 'success' || (needs.ssh.result == 'skipped' && fromJSON(needs.plan.outputs.start) > 5)) }}
     runs-on: [self-hosted, msys2-arm64]
     timeout-minutes: 360
     steps:
       - uses: actions/checkout@v4
         with: { clean: false }
+      - name: Free space (at least 35 GB)
+        run: bash crossarm64/ci/disk-guard.sh "${{ github.job }}"
       - name: OpenSSH unit + t-exec
         shell: powershell
         run: |
@@ -167,13 +208,15 @@ jobs:
 
   mingit:
     name: 7 MinGit
-    needs: [ssh, ssh-tests]
-    if: ${{ !cancelled() && needs.ssh.result == 'success' }}
+    needs: [plan, ssh, ssh-tests]
+    if: ${{ !cancelled() && fromJSON(needs.plan.outputs.start) <= 7 && (needs.ssh.result == 'success' || (needs.ssh.result == 'skipped' && fromJSON(needs.plan.outputs.start) > 5)) }}
     runs-on: [self-hosted, msys2-arm64]
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
         with: { clean: false }
+      - name: Free space (at least 35 GB)
+        run: bash crossarm64/ci/disk-guard.sh "${{ github.job }}"
       - name: Build the rest of usr/bin and assemble MinGit
         run: bash crossarm64/ci/build-userland.sh mingit
       - uses: actions/upload-artifact@v4
@@ -181,12 +224,15 @@ jobs:
 
   git-tests:
     name: 8 git test suite
-    needs: mingit
+    needs: [plan, mingit]
+    if: ${{ !cancelled() && fromJSON(needs.plan.outputs.start) <= 8 && (needs.mingit.result == 'success' || (needs.mingit.result == 'skipped' && fromJSON(needs.plan.outputs.start) > 7)) }}
     runs-on: [self-hosted, msys2-arm64]
     timeout-minutes: 720
     steps:
       - uses: actions/checkout@v4
         with: { clean: false }
+      - name: Free space (at least 35 GB)
+        run: bash crossarm64/ci/disk-guard.sh "${{ github.job }}"
       - name: git test suite against the MinGit package
         shell: powershell
         run: |
@@ -204,13 +250,15 @@ jobs:
 
   tiers:
     name: 9 Tiers 1-5 (GfW userland)
-    needs: [mingit, git-tests]
-    if: ${{ !cancelled() && needs.mingit.result == 'success' }}
+    needs: [plan, mingit, git-tests]
+    if: ${{ !cancelled() && fromJSON(needs.plan.outputs.start) <= 9 && (needs.mingit.result == 'success' || (needs.mingit.result == 'skipped' && fromJSON(needs.plan.outputs.start) > 7)) }}
     runs-on: [self-hosted, msys2-arm64]
     timeout-minutes: 720
     steps:
       - uses: actions/checkout@v4
         with: { clean: false }
+      - name: Free space (at least 35 GB)
+        run: bash crossarm64/ci/disk-guard.sh "${{ github.job }}"
       - name: Host packages
         run: bash crossarm64/00-host-prereqs.sh
       - name: Build GnuPG, Perl and its modules, Subversion, ...
@@ -221,12 +269,15 @@ jobs:
 
   gfw-trees:
     name: 10 GfW trees (official + ours)
-    needs: tiers
+    needs: [plan, tiers]
+    if: ${{ !cancelled() && fromJSON(needs.plan.outputs.start) <= 10 && (needs.tiers.result == 'success' || (needs.tiers.result == 'skipped' && fromJSON(needs.plan.outputs.start) > 9)) }}
     runs-on: [self-hosted, msys2-arm64]
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
         with: { clean: false }
+      - name: Free space (at least 35 GB)
+        run: bash crossarm64/ci/disk-guard.sh "${{ github.job }}"
       - name: Download the release
         run: |
           mkdir -p "$CI_STATE/dl"
@@ -253,12 +304,15 @@ jobs:
 
   tier-tests:
     name: 11 Tier 1-5 tests
-    needs: gfw-trees
+    needs: [plan, gfw-trees]
+    if: ${{ !cancelled() && fromJSON(needs.plan.outputs.start) <= 11 && (needs.gfw-trees.result == 'success' || (needs.gfw-trees.result == 'skipped' && fromJSON(needs.plan.outputs.start) > 10)) }}
     runs-on: [self-hosted, msys2-arm64]
     timeout-minutes: 240
     steps:
       - uses: actions/checkout@v4
         with: { clean: false }
+      - name: Free space (at least 35 GB)
+        run: bash crossarm64/ci/disk-guard.sh "${{ github.job }}"
       - name: Fixtures (x86_64 references; git + git-svn for send-email and svn)
         run: |
           GITTREE='C:\gfw-native\official' GITSRC="$CI_STATE/gitbuild" \
@@ -279,8 +333,8 @@ jobs:
 
   gfw-git-tests:
     name: 12 git tests on GfW (${{ matrix.tree }})
-    needs: [gfw-trees, tier-tests]
-    if: ${{ !cancelled() && needs.gfw-trees.result == 'success' }}
+    needs: [plan, gfw-trees, tier-tests]
+    if: ${{ !cancelled() && fromJSON(needs.plan.outputs.start) <= 12 && (needs.gfw-trees.result == 'success' || (needs.gfw-trees.result == 'skipped' && fromJSON(needs.plan.outputs.start) > 10)) }}
     runs-on: [self-hosted, msys2-arm64]
     timeout-minutes: 360          # GfW CI's default job limit
     strategy:
@@ -291,6 +345,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with: { clean: false }
+      - name: Free space (at least 35 GB)
+        run: bash crossarm64/ci/disk-guard.sh "${{ github.job }}"
       # GfW's own CI settings ("win test" in git-for-windows/git main.yml);
       # see crossarm64/test/README-git-tests-gfw.md
       - name: git test suite
@@ -317,13 +373,15 @@ jobs:
 
   gfw-compare:
     name: 13 GfW git tests, ours vs official
-    needs: gfw-git-tests
-    if: ${{ !cancelled() }}
+    needs: [plan, gfw-git-tests]
+    if: ${{ !cancelled() && fromJSON(needs.plan.outputs.start) <= 13 && needs.gfw-git-tests.result != 'skipped' }}
     runs-on: [self-hosted, msys2-arm64]
     timeout-minutes: 240
     steps:
       - uses: actions/checkout@v4
         with: { clean: false }
+      - name: Free space (at least 35 GB)
+        run: bash crossarm64/ci/disk-guard.sh "${{ github.job }}"
       - name: Compare
         id: cmp
         continue-on-error: true

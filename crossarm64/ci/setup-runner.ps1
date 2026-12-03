@@ -16,7 +16,7 @@
 #            account
 param(
   [string]$Token,
-  [string]$Repo = 'aswin-mcw/MSYS2-packages',
+  [string]$Repo = 'Multicorewareinc/MSYS2-packages',
   [string]$Msys = 'C:\ci-msys64',
   [string]$State = 'C:\ci-state',
   [string]$Runner = 'C:\actions-runner-msys2',
@@ -95,5 +95,21 @@ if (-not (Get-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue)) {
 }
 if (-not (Get-Process Runner.Listener -ErrorAction SilentlyContinue | Where-Object Path -like "$Runner\*")) {
   Start-ScheduledTask -TaskName $task
+}
+
+# Every 10 minutes, keep at least 35 GB free (disk-guard.sh --watch: cleans
+# test trash, finished build trees and the pacman cache; logs to
+# $State\disk.log).  The jobs also check before each stage and package.
+$guard = 'CI disk guard'
+Copy-Item -Force (Join-Path $PSScriptRoot 'disk-guard.sh') (Join-Path $State 'disk-guard.sh')
+if (-not (Get-ScheduledTask -TaskName $guard -ErrorAction SilentlyContinue)) {
+  Step "Registering scheduled task '$guard'"
+  $stateU = (& "$Msys\usr\bin\cygpath.exe" -u $State)
+  $action = New-ScheduledTaskAction -Execute $bash `
+      -Argument "--login -c `"CI_STATE=$stateU bash $stateU/disk-guard.sh --watch`""
+  $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 10)
+  $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
+      -ExecutionTimeLimit (New-TimeSpan -Minutes 5) -MultipleInstances IgnoreNew
+  Register-ScheduledTask -TaskName $guard -Action $action -Trigger $trigger -Settings $settings | Out-Null
 }
 Step "Done. Runner '$env:COMPUTERNAME-$Label' for $Repo, label $Label"

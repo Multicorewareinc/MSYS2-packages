@@ -70,8 +70,31 @@ prepare_cfgroot() {
 }
 
 for d in "${ORDER[@]}"; do
-  echo "=== $(date +%T) building $d"
+  # stop before the drive fills up (CI: crossarm64/ci/disk-guard.sh)
+  if [[ -n ${DISK_GUARD:-} ]]; then
+    bash "$DISK_GUARD" "before $d" || exit 1
+  fi
   cd "$REPO/$d" || exit 1
+  # RESUME=1: a recipe whose packages are already in PKGDEST and newer than
+  # every file of the recipe was built by an earlier attempt; stage those
+  # packages again instead of rebuilding, so a re-run continues where the
+  # last one stopped.
+  if [[ ${RESUME:-0} == 1 ]]; then
+    pl=$(makepkg --config "$CONF" --packagelist 2>/dev/null)
+    newest=$(find . -path ./src -prune -o -path ./pkg -prune -o -type f -printf '%T@ %p\n' | sort -n | tail -1 | cut -d' ' -f2-)
+    done_before=1
+    for p in $pl; do [[ -f $p && $p -nt $newest ]] || { done_before=0; break; }; done
+    if [[ -n $pl && $done_before == 1 ]]; then
+      echo "=== $(date +%T) $d: built by an earlier attempt, staging its packages"
+      for p in $pl; do
+        bsdtar -xf "$p" -C "$SYSROOT" --exclude '.PKGINFO' --exclude '.BUILDINFO' \
+          --exclude '.MTREE' --exclude '.INSTALL' --exclude '.CHANGELOG' || { echo "STAGE FAILED: $p"; exit 1; }
+        echo "  staged $(basename "$p")"
+      done
+      continue
+    fi
+  fi
+  echo "=== $(date +%T) building $d"
   # MSYS2's makepkg only checks arch=() in its opt-in lint, so a recipe
   # without an aarch64 arm would be built for the build machine's triplet
   # with the cross compiler and still be named -aarch64 (#55).
