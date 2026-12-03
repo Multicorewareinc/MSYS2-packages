@@ -1,6 +1,6 @@
 #!/bin/bash
 # Subversion and git svn natively on ARM64: svn client/admin/serve on the
-# aarch64 build, and Git for Windows 2.56.1 arm64's git-svn on the ARM64
+# aarch64 build, and git-svn (made by fixtures.sh) on the ARM64
 # perl with the Subversion Perl bindings.
 pass=0; fail=0
 ok() { echo "PASS: $1"; pass=$((pass+1)); }

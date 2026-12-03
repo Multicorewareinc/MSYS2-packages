@@ -1,5 +1,5 @@
 #!/bin/bash
-# git send-email (Git for Windows 2.56.1 arm64: native git.exe + its Perl
+# git send-email (a Git for Windows ARM64 tree: native git.exe + its Perl
 # script and Git.pm) on the ARM64 MSYS perl, against a local SMTP server over
 # implicit TLS with AUTH PLAIN.
 pass=0; fail=0
@@ -10,7 +10,7 @@ export PATH=$G/bin:/usr/bin:$PATH PERL5LIB=$G/share/perl5
 SE="/usr/bin/perl $G/libexec/git-core/git-send-email"
 T=$(mktemp -d); cd "$T" || exit 1
 
-git --version | grep -q "2.56.1" && ok "native git.exe runs ($(git --version))" || ko "git" "$(git --version 2>&1)"
+git --version | grep -q "^git version 2." && ok "native git.exe runs ($(git --version))" || ko "git" "$(git --version 2>&1)"
 git init -q repo && cd repo && git config user.name "Arm Tester" && git config user.email arm@example.com
 echo one > f && git add f && git commit -qm "first commit" && echo two >> f && git commit -qam "add a line"
 git format-patch -q -1 -o ../out && ok "format-patch" || ko "format-patch" ""
